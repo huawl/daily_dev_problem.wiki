@@ -23,3 +23,19 @@
 ```
 
 ，需要针对XXXXException异常不回滚，大致意思就是约定不回滚的异常类型
+
+PS:**注意不要让事件监听处理器类同时实现ApplicationListener接口重写onApplicationEvent方法与在onApplicationEvent方法加TransactionalEventListener注解，这样会导致spring容器发送两次事件**
+
+```java
+@Slf4j
+@Component
+public class OrderXXXCheckingListener implements ApplicationListener<OrderXXXEvent> {
+
+    @Async
+    @TransactionalEventListener(fallbackExecution = true)
+    @Override
+    public void onApplicationEvent(OrderXXXEvent orderXXXEvent) {
+        log.info("applicationContext:{}", orderXXXEvent.getSource());
+    }
+}
+```
