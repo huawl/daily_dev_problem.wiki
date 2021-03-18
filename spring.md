@@ -1,4 +1,4 @@
-## 1.spring如何在事务提交后再处理其他操作如发送MQ
+## 1.spring如何在事务提交后再处理其他操作如发送MQ或做其他业务
 
 原因：如果事务未提交发送MQ，如果是在同一个线程其他操作要是抛出异常会导致事务回滚，如果不是同一个线程会导致MQ消费监听端回查数据可能会查询不到最新的数据；
 
@@ -7,6 +7,8 @@
 ```
 @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
 ```
+
+**PS:这个注解加在监听方加完之后，发送事件的发送方必须开启事务,否则发送方发的事件无法被监听到**
 
 1.1 简单点方式，直接在onApplicationEvent加上注解@Async异步处理，这种方式可以让事务不回滚，但是监听端抛出的异常无法捕捉；
 
@@ -24,7 +26,7 @@
 
 ，需要针对XXXXException异常不回滚，大致意思就是约定不回滚的异常类型
 
-PS:**注意不要让事件监听处理器类同时实现ApplicationListener接口重写onApplicationEvent方法与在onApplicationEvent方法加TransactionalEventListener注解，这样会导致spring容器发送两次事件**
+PS:**注意不要让事件监听处理器类同时实现ApplicationListener接口重写onApplicationEvent方法与在onApplicationEvent方法加TransactionalEventListener注解，这样会导致spring容器发送两次事件，如下是反面例子**
 
 ```java
 @Slf4j
