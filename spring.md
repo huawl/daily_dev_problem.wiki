@@ -41,3 +41,52 @@ public class OrderXXXCheckingListener implements ApplicationListener<OrderXXXEve
     }
 }
 ```
+
+
+
+## 2.@Transactional默认处理方式
+
+```java
+/**
+     * 数据插入的sql会因最外层事务控制回滚
+     */
+    @Transactional
+    public void test1(){
+        Long id = IdWorker.getId();
+        log.info("id:{}",id);
+        boolean save = businessLogApiService.saveOrUpdate(BusinessLogPo.builder().reqId(id).build());
+        log.info("save:{}",save);
+        int i = 1/0;
+        boolean delete = businessLogApiService.removeById(id);
+        log.info("delete:{}",delete);
+
+    }
+
+    /**
+     * 数据插入的sql会提交事务，不会回滚
+     */
+    public void test2(){
+        Long id = IdWorker.getId();
+        log.info("id:{}",id);
+        boolean save = businessLogApiService.saveOrUpdate(BusinessLogPo.builder().reqId(id).build());
+        log.info("save:{}",save);
+        int i = 1/0;
+        boolean delete = businessLogApiService.removeById(id);
+        log.info("delete:{}",delete);
+
+    }
+
+    /**
+     * 会成功插入，也会成功删除
+     */
+    public void test3(){
+        Long id = IdWorker.getId();
+        log.info("id:{}",id);
+        boolean save = businessLogApiService.saveOrUpdate(BusinessLogPo.builder().reqId(id).build());
+        log.info("save:{}",save);
+        boolean delete = businessLogApiService.removeById(id);
+        log.info("delete:{}",delete);
+        int i = 1/0;
+    }
+```
+
