@@ -1,4 +1,8 @@
-## 1.redisson分布式锁
+## 1.安装redis
+
+[Centos7下安装redis - 醉东风 - 博客园 (cnblogs.com)](https://www.cnblogs.com/zuidongfeng/p/8032505.html)
+
+## 2.redisson分布式锁
 
 ```java
 boolean getLock = distributedLocker.tryLock(lockKey, TimeUnit.SECONDS, waitTime, leaseTime);
