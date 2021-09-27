@@ -110,11 +110,11 @@ ErrCode:-401, ErrMsg:Client not connected,current status:STARTING
 
 
 
-### 1.3 Nacos服务注册流程
+### 1.3 Nacos-Spring服务注册流程
 
 ***************************************
 
-通过discovery-starter找到spring.factoriesfa发现
+通过discovery-starter找到spring.factories发现
 
 ```properties
 org.springframework.boot.autoconfigure.EnableAutoConfiguration=\
@@ -236,4 +236,129 @@ com.alibaba.nacos.spring.beans.factory.annotation.AnnotationNacosInjectedBeanPos
 未完待续.....
 
 ****************
+
+
+
+### 1.4 Nacos-Spring配置
+
+***********
+
+通过config-starter找到spring.factories发现
+
+```properties
+org.springframework.boot.autoconfigure.EnableAutoConfiguration=\
+  com.alibaba.boot.nacos.config.autoconfigure.NacosConfigAutoConfiguration
+#org.springframework.context.ApplicationContextInitializer=\
+#  com.alibaba.boot.nacos.config.autoconfigure.NacosConfigApplicationContextInitializer
+org.springframework.boot.env.EnvironmentPostProcessor=\
+  com.alibaba.boot.nacos.config.autoconfigure.NacosConfigEnvironmentProcessor
+org.springframework.context.ApplicationListener=\
+  com.alibaba.boot.nacos.config.logging.NacosLoggingListener
+```
+
+先看**NacosConfigAutoConfiguration**有添加一个注解**@Import(value = { NacosConfigBootBeanDefinitionRegistrar.class })**与**@Import({NacosConfigBeanDefinitionRegistrar.class})**，进入**NacosConfigBeanDefinitionRegistrar**看到如下代码
+
+```java
+public class NacosConfigBeanDefinitionRegistrar implements ImportBeanDefinitionRegistrar, EnvironmentAware, BeanFactoryAware {
+    
+    public void registerBeanDefinitions(AnnotationMetadata metadata, BeanDefinitionRegistry registry) {
+        AnnotationAttributes attributes = AnnotationAttributes.fromMap(metadata.getAnnotationAttributes(EnableNacosConfig.class.getName()));
+        NacosBeanUtils.registerGlobalNacosProperties(attributes, registry, this.environment, "globalNacosProperties$config");
+        NacosBeanUtils.registerNacosCommonBeans(registry);
+        NacosBeanUtils.registerNacosConfigBeans(registry, this.environment, this.beanFactory);
+        NacosBeanUtils.invokeNacosPropertySourcePostProcessor(this.beanFactory);
+    }
+}
+```
+
+可以推断出这是一个注入各种后续自定义bean定义信息的类,然后我们再看**NacosConfigEnvironmentProcessor**发现它是一个**EnvironmentPostProcessor**，而通过springboot源码以下调用链路分析出发布环境准备事件**ApplicationEnvironmentPreparedEvent**
+
+```properties
+org.springframework.boot.SpringApplication#prepareEnvironment
+org.springframework.boot.SpringApplicationRunListeners#environmentPrepared
+org.springframework.boot.context.event.EventPublishingRunListener#environmentPrepared
+org.springframework.boot.context.config.ConfigFileApplicationListener
+```
+
+而在**org.springframework.boot.context.config.ConfigFileApplicationListener**这个监听器其是通过监听一个**ApplicationEnvironmentPreparedEvent**事件来触发
+
+```java
+public class ConfigFileApplicationListener implements EnvironmentPostProcessor, SmartApplicationListener, Ordered {
+public void onApplicationEvent(ApplicationEvent event) {
+        if (event instanceof ApplicationEnvironmentPreparedEvent) {
+            this.onApplicationEnvironmentPreparedEvent((ApplicationEnvironmentPreparedEvent)event);
+        }
+
+        if (event instanceof ApplicationPreparedEvent) {
+            this.onApplicationPreparedEvent(event);
+        }
+
+    }
+
+    private void onApplicationEnvironmentPreparedEvent(ApplicationEnvironmentPreparedEvent event) {
+        //这里会把所有srping.factories配置的EnvironmentPostProcessor获取准备执行
+        List<EnvironmentPostProcessor> postProcessors = this.loadPostProcessors();
+        postProcessors.add(this);
+        AnnotationAwareOrderComparator.sort(postProcessors);
+        Iterator var3 = postProcessors.iterator();
+
+        while(var3.hasNext()) {
+            EnvironmentPostProcessor postProcessor = (EnvironmentPostProcessor)var3.next();
+            postProcessor.postProcessEnvironment(event.getEnvironment(), event.getSpringApplication());
+        }
+
+    }
+}
+```
+
+这个**EnvironmentPostProcessor**主要是干啥呢？看下图例子
+
+```java
+//好神奇它就可以自定义配置数据来源
+public class OrderEnvironmentPostProcessor implements EnvironmentPostProcessor {
+    @Override
+    public void postProcessEnvironment(ConfigurableEnvironment environment, SpringApplication application) {
+        MutablePropertySources mutablePropertySources = environment.getPropertySources();
+        Map<String,Object> map = new HashMap<>();
+        map.put("name","test");
+        map.put("age",21);
+        MapPropertySource m = new MapPropertySource("userinfo",map);
+        mutablePropertySources.addLast(m);
+    }
+}
+```
+
+故得知**NacosConfigEnvironmentProcessor**是拉取配置入口
+
+```java
+public class NacosConfigEnvironmentProcessor implements EnvironmentPostProcessor, Ordered {
+//上面的监听会调用所有配置的EnvironmentPostProcessor
+public void postProcessEnvironment(ConfigurableEnvironment environment, SpringApplication application) {
+        application.addInitializers(new ApplicationContextInitializer[]{new NacosConfigApplicationContextInitializer(this)});
+        this.nacosConfigProperties = NacosConfigPropertiesUtils.buildNacosConfigProperties(environment);
+        if (this.enable()) {
+            System.out.println("[Nacos Config Boot] : The preload log configuration is enabled");
+            this.loadConfig(environment);
+        }
+
+    }
+	//具体加载配置了
+    private void loadConfig(ConfigurableEnvironment environment) {
+        NacosConfigLoader configLoader = new NacosConfigLoader(this.nacosConfigProperties, environment, this.builder);
+        ////重点看这个方法可以自己定义配置数据来源，nacos不就是从nacos-server端拉取配置文件然后解析通过映射成MutablePropertySources
+        configLoader.loadConfig();
+        this.deferPropertySources.addAll(configLoader.getNacosPropertySources());
+    }
+}
+```
+
+
+
+
+
+
+
+
+
+***********
 
