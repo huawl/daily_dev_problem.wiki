@@ -108,3 +108,132 @@ ErrCode:-401, ErrMsg:Client not connected,current status:STARTING
 
 ***************
 
+
+
+### 1.3 Nacos服务注册流程
+
+***************************************
+
+通过discovery-starter找到spring.factoriesfa发现
+
+```properties
+org.springframework.boot.autoconfigure.EnableAutoConfiguration=\
+  com.alibaba.boot.nacos.discovery.autoconfigure.NacosDiscoveryAutoConfiguration
+```
+
+进入NacosDiscoveryAutoConfiguration
+
+```java
+@ConditionalOnProperty(
+    name = {"nacos.discovery.enabled"},
+    matchIfMissing = true
+)
+@ConditionalOnMissingBean(
+    name = {"globalNacosProperties$discovery"}
+)
+@EnableNacosDiscovery
+@EnableConfigurationProperties({NacosDiscoveryProperties.class})
+@ConditionalOnClass(
+    name = {"org.springframework.boot.context.properties.bind.Binder"}
+)
+public class NacosDiscoveryAutoConfiguration {
+    public NacosDiscoveryAutoConfiguration() {
+    }
+
+    @Bean
+    public NacosDiscoveryAutoRegister discoveryAutoRegister() {
+        return new NacosDiscoveryAutoRegister();
+    }
+}
+```
+
+这里面有两个需要特别核心的点（其他点一眼看过去就知道是啥），一个注解EnableNacosDiscovery，一个NacosDiscoveryAutoRegister；
+
+先说EnableNacosDiscovery注解**@Import({NacosDiscoveryBeanDefinitionRegistrar.class})**
+这里导入一个**NacosDiscoveryBeanDefinitionRegistrar**,看看**NacosDiscoveryBeanDefinitionRegistrar**干了啥
+
+```java
+public class NacosDiscoveryBeanDefinitionRegistrar implements ImportBeanDefinitionRegistrar, EnvironmentAware {
+    private Environment environment;
+
+    public NacosDiscoveryBeanDefinitionRegistrar() {
+    }
+
+    public void registerBeanDefinitions(AnnotationMetadata importingClassMetadata, BeanDefinitionRegistry registry) {
+        AnnotationAttributes attributes = AnnotationAttributes.fromMap(importingClassMetadata.getAnnotationAttributes(EnableNacosDiscovery.class.getName()));
+        NacosBeanUtils.registerGlobalNacosProperties(attributes, registry, this.environment, "globalNacosProperties$discovery");
+        NacosBeanUtils.registerGlobalNacosProperties(attributes, registry, this.environment, "globalNacosProperties$maintain");
+        NacosBeanUtils.registerNacosCommonBeans(registry);
+        NacosBeanUtils.registerNacosDiscoveryBeans(registry);
+    }
+
+    public void setEnvironment(Environment environment) {
+        this.environment = environment;
+    }
+}
+```
+
+这里我们发现其实现了**ImportBeanDefinitionRegistrar**也就是相当于让spring在bean定义周期阶段可以执行的类去注册bean的定义信息，具体可看每个register方法，发现主要调用以下两个底层方法
+
+```properties
+## 注册全局配置
+com.alibaba.nacos.spring.util.NacosBeanUtils#registerSingleton
+## 提前注册好后续需要的bean定义信息如一些ApplicationListener，BeanPostProcessor（AnnotationNacosInjectedBeanPostProcessor）
+com.alibaba.nacos.spring.util.NacosBeanUtils#registerInfrastructureBeanIfAbsent
+```
+
+以上准备工作做好，剩下交给spring容器根据这些bean定义信息初始化好一些bean供后续使用，然后我们再看**NacosDiscoveryAutoRegister**做了什么
+
+```java
+public class NacosDiscoveryAutoRegister implements ApplicationListener<WebServerInitializedEvent> {
+    @NacosInjected
+    private NamingService namingService;
+    @Autowired
+    private NacosDiscoveryProperties discoveryProperties;
+    @Value("${spring.application.name:}")
+    private String applicationName;
+
+    public NacosDiscoveryAutoRegister() {
+    }
+
+    public void onApplicationEvent(WebServerInitializedEvent event) {
+        if (this.discoveryProperties.isAutoRegister()) {
+            this.namingService.registerInstance(serviceName, register.getGroupName(), register);
+        }
+    }
+}
+```
+
+在这个类我们看见调用服务注册**namingService.registerInstance**的地方实现了ApplicationListener并监听WebServerInitializedEvent这个事件了，那么问题来了**WebServerInitializedEvent**在哪里触发了，这个就涉及到springboot源码,webserver启动成功之后会发布一个**ServletWebServerInitializedEvent**,如下
+
+```java
+class WebServerStartStopLifecycle implements SmartLifecycle {
+
+	@Override
+	public void start() {
+		this.webServer.start();
+		this.running = true;
+		this.applicationContext
+				.publishEvent(new ServletWebServerInitializedEvent(this.webServer, this.applicationContext));
+	}
+}
+```
+
+也就是容器初始化启动后会触发到nacos的注册服务实例，我们再回过头看**NacosDiscoveryAutoRegister**发现其注册实例需要使用到一个**NamingService**的实例，但是它加的注解叫**NacosInjected**，这个不是Autowired怎么就注入成功了呢？这个就使用到前面注册bean定义的时候我们注册过一个叫**AnnotationNacosInjectedBeanPostProcessor**，这个类其实是一个**InstantiationAwareBeanPostProcessor**(属于**BeanPostProcessor**)也就是它在bean的生命周期会使用，填充属性的时候就可以自定义注解注入了,看看调用链路
+
+```properties
+org.springframework.beans.factory.support.AbstractAutowireCapableBeanFactory#populateBean
+org.springframework.beans.factory.config.InstantiationAwareBeanPostProcessor#postProcessPropertyValues
+com.alibaba.spring.beans.factory.annotation.AnnotationInjectedBeanPostProcessor#postProcessPropertyValues
+org.springframework.beans.factory.annotation.InjectionMetadata#inject
+com.alibaba.spring.beans.factory.annotation.AnnotationInjectedBeanPostProcessor.AnnotatedFieldElement#inject
+com.alibaba.spring.beans.factory.annotation.AnnotationInjectedBeanPostProcessor#getInjectedObject
+com.alibaba.nacos.spring.beans.factory.annotation.AnnotationNacosInjectedBeanPostProcessor#doGetInjectedBean
+```
+
+那么接下来就是实际与nacos-server进行交互的实际类了com.alibaba.nacos.api.naming.NamingService#registerInstance
+
+未完待续.....
+
+****************
+
