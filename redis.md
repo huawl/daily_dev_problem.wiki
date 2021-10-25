@@ -1,6 +1,6 @@
 ## 1.安装redis
 
-[Centos7下安装redis - 醉东风 - 博客园 (cnblogs.com)](https://www.cnblogs.com/zuidongfeng/p/8032505.html)
+[Redis各种模式部署及工作原理-单节点、主从复制、redis-sentinel（哨兵）以及redis-cluster（集群） - 掘金 (juejin.cn)](https://juejin.cn/post/6885648626756878344#heading-10)
 
 ## 2.redisson分布式锁
 
