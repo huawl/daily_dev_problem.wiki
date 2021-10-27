@@ -202,3 +202,162 @@ storePathRootDir=/data/rocketmq-all-4.9.1-bin-release/storeb
 storePathCommitLog=/data/rocketmq-all-4.9.1-bin-release/storeb/commitlogb
 ```
 
+## 2.3 消费端注册启动流程
+
+以demo为样例
+
+```java
+// 实例化消费者
+DefaultMQPushConsumer consumer = new DefaultMQPushConsumer("please_rename_unique_group_nameA0");
+// 设置NameServer的地址
+consumer.setNamesrvAddr("192.168.56.110:9876");
+//2.2.1 订阅一个或者多个Topic，以及Tag来过滤需要消费的消息
+consumer.subscribe("TopicTest", "TagA0");
+//2.2.2 注册回调实现类来处理从broker拉取回来的消息
+consumer.registerMessageListener(new MessageListenerConcurrently() {
+    @Override
+    public ConsumeConcurrentlyStatus consumeMessage(List<MessageExt> msgs, ConsumeConcurrentlyContext context) {
+        System.out.printf("%s Receive New Messages: %s %n", Thread.currentThread().getName(), msgs);
+        // 标记该消息已经被成功消费
+        return ConsumeConcurrentlyStatus.CONSUME_SUCCESS;
+    }
+});
+//2.2.3 启动消费者实例
+consumer.start();
+```
+
+2.2.1 **org.apache.rocketmq.client.impl.consumer.DefaultMQPushConsumerImpl#subscribe**
+
+```java
+// 将消费组，topic以及订阅的tag组装为订阅元数据
+SubscriptionData subscriptionData = FilterAPI.buildSubscriptionData(this.defaultMQPushConsumer.getConsumerGroup(), topic, subExpression);
+// 将订阅消费元数据放到map
+this.rebalanceImpl.getSubscriptionInner().put(topic, subscriptionData);
+```
+
+这里发现消费元数据最终是放到**rebalanceImpl**维护的map,而**rebalanceImpl**是由**org.apache.rocketmq.client.impl.consumer.DefaultMQPushConsumerImpl**维护，如下
+
+```java
+private final RebalanceImpl rebalanceImpl = new RebalancePushImpl(this);
+```
+
+然后再看注册消息监听器
+
+2.2.2 **org.apache.rocketmq.client.consumer.DefaultMQPushConsumer#registerMessageListener**
+
+```java
+public void registerMessageListener(MessageListenerConcurrently messageListener) {
+    this.messageListener = messageListener;
+    this.defaultMQPushConsumerImpl.registerMessageListener(messageListener);
+}
+```
+
+这里发现注册消息监听器也是注册到**defaultMQPushConsumerImpl**
+
+```java
+private MessageListener messageListenerInner;
+```
+
+2.2.3  **org.apache.rocketmq.client.consumer.DefaultMQPushConsumer#start**
+
+```java
+public void start() throws MQClientException {
+    this.defaultMQPushConsumerImpl.start();
+}
+```
+
+综上所述，消费监听所需元数据与回调以及启动全在**DefaultMQPushConsumerImpl**，接下来重点看其start();
+
+```java
+// 向MQClientInstance#consumerTable 以消费者组为key的map
+boolean registerOK = mQClientFactory.registerConsumer(this.defaultMQPushConsumer.getConsumerGroup(), this);
+                if (!registerOK) {
+                    this.serviceState = ServiceState.CREATE_JUST;
+                    this.consumeMessageService.shutdown(defaultMQPushConsumer.getAwaitTerminationMillisWhenShutdown());
+                    throw new MQClientException("The consumer group[" + this.defaultMQPushConsumer.getConsumerGroup()
+                        + "] has been created before, specify another name please." + FAQUrl.suggestTodo(FAQUrl.GROUP_NAME_DUPLICATE_URL),
+                        null);
+                } 
+mQClientFactory.start();
+```
+
+有个窍门阿里系的很多源代码start方法都很重要，故我们重点进入**org.apache.rocketmq.client.impl.factory.MQClientInstance#start**看看
+
+```java
+public void start() throws MQClientException {
+    synchronized(this) {
+        switch(this.serviceState) {
+            case CREATE_JUST:
+                this.serviceState = ServiceState.START_FAILED;
+                if (null == this.clientConfig.getNamesrvAddr()) {
+                    this.mQClientAPIImpl.fetchNameServerAddr();
+                }
+				//2.2.4netty 客户端的启动，建立于namesrv的连接
+                this.mQClientAPIImpl.start();
+                //2.2.5启动各种定时延时任务
+                this.startScheduledTask();
+                //2.2.6
+                this.pullMessageService.start();
+                this.rebalanceService.start();
+                this.defaultMQProducer.getDefaultMQProducerImpl().start(false);
+                this.log.info("the client factory [{}] start OK", this.clientId);
+                this.serviceState = ServiceState.RUNNING;
+            case RUNNING:
+            case SHUTDOWN_ALREADY:
+            default:
+                return;
+            case START_FAILED:
+                throw new MQClientException("The Factory object[" + this.getClientId() + "] has been created before, and failed.", (Throwable)null);
+        }
+    }
+}
+```
+
+2.2.5 再看**org.apache.rocketmq.client.impl.factory.MQClientInstance#startScheduledTask**,有很多任务，重点看下面两个任务
+
+```java
+//1.在namesrv地址为空的情况下10秒后每两分钟执行下，根据HTTP静态服务器寻址（默认），可以动态扩容namesrv
+MQClientInstance.this.mQClientAPIImpl.fetchNameServerAddr();
+//2.获取所有订阅的Topic,以及发布的Topic,通过这些Topic的名字获取broker信息，队列信息
+MQClientInstance.this.updateTopicRouteInfoFromNameServer();
+```
+
+查看下面具体更新topic路由信息表的逻辑
+
+**org.apache.rocketmq.client.impl.factory.MQClientInstance#updateTopicRouteInfoFromNameServer**
+
+```java
+//从namesrv获取路由信息TopicRouteData，包括broker列表以及每个对应Queue队列的信息
+TopicRouteData topicRouteData = this.mQClientAPIImpl.getTopicRouteInfoFromNameServer(topic, 1000 * 3);
+//维护本地每个broker的地址映射信息，便于后续请求broker时使用
+this.brokerAddrTable.put(bd.getBrokerName(), bd.getBrokerAddrs());
+
+//获取发布的队列
+TopicPublishInfo publishInfo = topicRouteData2TopicPublishInfo(topic, topicRouteData);
+//将要发布的队列维护到DefaultMQProducerImpl#topicPublishInfoTable，key=topic
+impl.updateTopicPublishInfo(topic, publishInfo);
+
+//获取订阅消费的队列
+Set<MessageQueue> subscribeInfo = topicRouteData2TopicSubscribeInfo(topic, topicRouteData);
+//将要监听的队列维护到RebalanceImpl#topicSubscribeInfoTable，key=topic
+impl.updateTopicSubscribeInfo(topic, subscribeInfo);
+
+```
+
+到此所有需要从服务端拉取的broker地址，路由映射信息全部准备完毕，回到2.2.6使用线程启动 **this.pullMessageService.start() =》org.apache.rocketmq.client.impl.consumer.PullMessageService**
+
+```java
+//根据这个链路找到拉取消息并做tag过滤的方法
+//org.apache.rocketmq.client.impl.consumer.PullMessageService#pullMessage
+//org.apache.rocketmq.client.impl.consumer.DefaultMQPushConsumerImpl#pullMessage
+//创建一个回调类
+PullCallback pullCallback = new PullCallback() {
+     public void onSuccess(PullResult pullResult) {
+         //这个处理方法就把所有拉取下来的队列数据与tag进行一个匹配
+         pullResult = DefaultMQPushConsumerImpl.this.pullAPIWrapper.processPullResult(pullRequest.getMessageQueue(), pullResult, subscriptionData);
+     }
+ }
+//提交给真正请求服务端的处理类
+this.pullAPIWrapper.pullKernelImpl(pullRequest.getMessageQueue(), subExpression, subscriptionData.getExpressionType(), subscriptionData.getSubVersion(), pullRequest.getNextOffset(), this.defaultMQPushConsumer.getPullBatchSize(), sysFlag, commitOffsetValue, 15000L, 30000L, CommunicationMode.ASYNC, pullCallback);
+```
+
