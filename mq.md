@@ -202,7 +202,56 @@ storePathRootDir=/data/rocketmq-all-4.9.1-bin-release/storeb
 storePathCommitLog=/data/rocketmq-all-4.9.1-bin-release/storeb/commitlogb
 ```
 
-## 2.3 消费端注册启动流程
+## 2.3 NameServer如何处理broker的请求
+
+通过以下链路找到具体逻辑
+
+```txt
+org.apache.rocketmq.namesrv.processor.DefaultRequestProcessor#processRequest
+org.apache.rocketmq.namesrv.processor.DefaultRequestProcessor#registerBrokerWithFilterServer
+org.apache.rocketmq.namesrv.routeinfo.RouteInfoManager#registerBroker
+```
+
+核心注册处理逻辑
+
+```java
+public RegisterBrokerResult registerBroker(
+        final String clusterName,
+        final String brokerAddr,
+        final String brokerName,
+        final long brokerId,
+        final String haServerAddr,
+        final TopicConfigSerializeWrapper topicConfigWrapper,
+        final List<String> filterServerList,
+        final Channel channel) {
+    //2.3.1集群-broker信息 到clusterAddrTable
+    this.clusterAddrTable.put(clusterName, brokerNames);
+    //2.3.2设置每个broker节点的信息-IP+端口 到brokerAddrTable
+    BrokerData brokerData = this.brokerAddrTable.put(brokerName, brokerData);
+    String oldAddr = brokerData.getBrokerAddrs().put(brokerId, brokerAddr);
+    //2.3.3设置每个broker节点的信息-Topic+QueueList到topicQueueTable
+    //this.topicQueueTable.put(topicConfig.getTopicName(), queueDataList);
+    ConcurrentMap<String, TopicConfig> tcTable =
+                            topicConfigWrapper.getTopicConfigTable();
+    if (tcTable != null) {
+        for (Map.Entry<String, TopicConfig> entry : tcTable.entrySet()) {
+            this.createAndUpdateQueueData(brokerName, entry.getValue());
+        }
+    }
+}
+```
+
+也就是最后会在nameserver端**org.apache.rocketmq.namesrv.routeinfo.RouteInfoManager**维护topic与queue的映射，broker与服务地址的映射，集群与broker的映射，客户端直接在这里读取配置路由信息
+
+```java
+private final HashMap<String/* topic */, List<QueueData>> topicQueueTable;
+private final HashMap<String/* brokerName */, BrokerData> brokerAddrTable;
+private final HashMap<String/* clusterName */, Set<String/* brokerName */>> clusterAddrTable;
+private final HashMap<String/* brokerAddr */, BrokerLiveInfo> brokerLiveTable;
+private final HashMap<String/* brokerAddr */, List<String>/* Filter Server */> filterServerTable;
+```
+
+## 2.4 消费端注册启动流程
 
 以demo为样例
 
