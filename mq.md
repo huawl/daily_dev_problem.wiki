@@ -410,3 +410,57 @@ PullCallback pullCallback = new PullCallback() {
 this.pullAPIWrapper.pullKernelImpl(pullRequest.getMessageQueue(), subExpression, subscriptionData.getExpressionType(), subscriptionData.getSubVersion(), pullRequest.getNextOffset(), this.defaultMQPushConsumer.getPullBatchSize(), sysFlag, commitOffsetValue, 15000L, 30000L, CommunicationMode.ASYNC, pullCallback);
 ```
 
+以上是客户端调用流程，接下来看服务端接受请求后的处理
+
+```txt
+//统一信息处理入口
+org.apache.rocketmq.remoting.netty.NettyRemotingAbstract#processMessageReceived
+//接收请求处理
+org.apache.rocketmq.remoting.netty.NettyRemotingAbstract#processRequestCommand
+```
+
+这里会获取具体处理的processor,有个小技巧很多开源框架processor都是很重要的处理类
+
+```java
+public void processRequestCommand(final ChannelHandlerContext ctx, final RemotingCommand cmd) {
+    final Pair<NettyRequestProcessor, ExecutorService> matched = this.processorTable.get(cmd.getCode());
+    final Pair<NettyRequestProcessor, ExecutorService> pair = null == matched ? this.defaultRequestProcessor : matched;
+    NettyRequestProcessor processor = pair.getObject1();
+    RemotingCommand response = processor.processRequest(ctx, cmd);
+    callback.callback(response);
+}
+```
+
+那么到底是哪个**org.apache.rocketmq.remoting.netty.NettyRequestProcessor**处理类呢？
+
+通过**org.apache.rocketmq.remoting.netty.NettyRemotingAbstract**的子类
+
+**org.apache.rocketmq.remoting.netty.NettyRemotingServer**通过自身的**registerDefaultProcessor()**维护注册**defaultRequestProcessor**，具体指向**org.apache.rocketmq.broker.BrokerController#registerProcessor**也就是broker启动的时候就注册好了。
+
+回头看注册好的**org.apache.rocketmq.broker.processor.PullMessageProcessor#processRequest**
+
+```java
+final GetMessageResult getMessageResult =
+    this.brokerController.getMessageStore().getMessage(requestHeader.getConsumerGroup(), requestHeader.getTopic(),
+                                                       requestHeader.getQueueId(), requestHeader.getQueueOffset(), requestHeader.getMaxMsgNums(), messageFilter);
+
+```
+
+接下来**org.apache.rocketmq.store.DefaultMessageStore#getMessage**就是获取消息的具体方法
+
+```java
+//该方法内部进入查看有这样一个逻辑
+//ConsumeQueue newLogic = new ConsumeQueue(
+                topic,
+                queueId,               StorePathConfigHelper.getStorePathConsumeQueue(this.messageStoreConfig.getStorePathRootDir()),
+                this.getMessageStoreConfig().getMappedFileSizeConsumeQueue(),
+                this);
+//传的几个参数不就是/data/rocketmq-all-4.9.1-bin-release/storea/consumequeue/TestBroker/0
+//就是定位到具体的消费队列索引文件
+ConsumeQueue consumeQueue = findConsumeQueue(topic, queueId);
+//根据索引文件获取指定Topic下的队列消息在CommitLog中的起始物理偏移量offset，消息大小size和消息Tag的HashCode值
+SelectMappedBufferResult bufferConsumeQueue = consumeQueue.getIndexBuffer(offset);
+//用以上计算出来的位置去commitLog找到具体的消息
+SelectMappedBufferResult selectResult = this.commitLog.getMessage(offsetPy, sizePy);
+```
+
