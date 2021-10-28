@@ -464,3 +464,37 @@ SelectMappedBufferResult bufferConsumeQueue = consumeQueue.getIndexBuffer(offset
 SelectMappedBufferResult selectResult = this.commitLog.getMessage(offsetPy, sizePy);
 ```
 
+## 2.5 rocketmq存储消息相关的文件如何协作
+
+### 2.5.1 /store/commitlog  数据文件
+
+存放完整的消息内容，顺序写入，1G一个文件，用偏移量命名,但是消费端不是直接读取它，
+
+### 2.5.2 /store/config
+
+重点查看consumerOffset.json
+
+```json
+{
+	"offsetTable":{
+		"TopicTest@please_rename_unique_group_name7":{0:2,1:3,2:3,3:2,4:3,5:1,6:1,7:3,8:4,9:5,10:6,11:4,12:6,13:4,14:5,15:5
+		},
+		"TopicTest@please_rename_unique_group_name6":{0:2,1:3,2:3,3:2,4:3,5:1,6:1,7:3,8:4,9:5,10:6,11:4,12:6,13:4,14:5,15:5
+		},
+		"TestBroker@RouteBroker":{0:4,1:4,2:4,3:4,4:4,5:4,6:4,7:4}
+	}
+}
+```
+
+记录每个topic下每个消费者当前消费到哪个队列的哪个位置，如0:4 = 队列:偏移，每次消费完位置的偏移会变
+
+### 2.5.3 /store/consumequeue 索引文件
+
+这个文件夹存放的是类似**/TestBroker/0/00000000000000000000**这种文件，以Topic/Queue/偏移命名的，文件内容大致如下
+
+![ConsumeQueueItem.png](images\rocketmq-consume)
+
+消息在commitlog的起始位置，以及消息的长度。
+
+综合文件存放方式可看出，消费端先去**config/consumerOffset.json**获取自己这个消费者订阅的Topic当前每个队列的下标，如获取到"TestBroker@RouteBroker":{0:4,1:4,2:4,3:4,4:4,5:4,6:4,7:4}，然后根据/consumequeue/TestBroker/0、/consumequeue/TestBroker/1获取消费标记位置的目录，然后根据4这个偏移获取到**consumequeue**的内容，然后拿到**consumequeue**的commitlog offset (startIndex) + size (endIndex)可以直接去**commitlog** 获取到具体消息了。
+
